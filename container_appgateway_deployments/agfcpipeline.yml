@@ -1,0 +1,180 @@
+trigger: none
+pr: none
+
+pool:
+  name: dev-sit-adoagentpool
+
+parameters:
+  - name: domain
+    displayName: "Target Domain"
+    type: string
+    values:
+      - cms
+      - fed
+      - exp
+  - name: environment
+    displayName: "Target Environment"
+    type: string
+    values:
+      - dev
+      - sit
+      - uat
+      - prod
+
+# Dynamically select variable group based on domain and environment
+# For cms → cms-dev, cms-sit, etc.
+# For fed → fed-web-app-library-dev, fed-web-app-library-sit, etc.
+
+variables:
+  - ${{ if eq(parameters.domain, 'fed') }}:
+      - group: fed-web-app-library-${{ parameters.environment }}
+  - ${{ if eq(parameters.domain, 'cms') }}:
+      - group: cms-${{ parameters.environment }}
+  - ${{ if eq(parameters.domain, 'exp') }}:
+      - group: expert-onboarding-${{ parameters.environment }}
+
+# ----------------------------
+# Prepend tool paths
+# ----------------------------
+steps:
+  - task: PowerShell@2
+    displayName: 'Prepend tools to PATH'
+    inputs:
+      targetType: 'inline'
+      script: |
+        Write-Host "Adding tools to PATH..."
+        $paths = @(
+          "C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin",
+          "C:\ProgramData\chocolatey\bin",
+          "C:\Windows\System32"
+        )
+        foreach ($p in $paths) {
+          Write-Host "##vso[task.prependpath]$p"
+        }
+        Write-Host "PATH is now: $env:PATH"
+
+# ----------------------------
+# Azure Login + Get AKS credentials
+# ----------------------------
+  - task: AzureCLI@2
+    displayName: 'Azure Login + Get AKS Credentials'
+    inputs:
+      azureSubscription: '$(armserviceconnection)'   # From variable group
+      scriptType: 'ps'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        az login --tenant $(tenantId)
+        az account set --subscription $(subscription_id)
+        az aks get-credentials -g $(resourcegroup) -n $(aksclustername) --overwrite-existing
+        kubelogin convert-kubeconfig -l azurecli --tenant-id $(tenantId)
+        kubectl get nodes
+
+# ----------------------------
+# Ensure Helm namespace exists
+# ----------------------------
+  - task: Kubernetes@1
+    displayName: 'Ensure HELM_NAMESPACE exists'
+    inputs:
+      connectionType: 'Azure Resource Manager'
+      azureSubscriptionEndpoint: '$(armserviceconnection)'
+      azureResourceGroup: '$(resourcegroup)'
+      kubernetesCluster: '$(aksclustername)'
+      command: 'apply'
+      useConfigurationFile: true
+      inline: |
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: $(HELM_NAMESPACE)
+    continueOnError: true
+
+# ----------------------------
+# Helm install ALB controller
+# ----------------------------
+  - task: AzureCLI@2
+    displayName: 'Helm install ALB Controller'
+    inputs:
+      azureSubscription: '$(armserviceconnection)'
+      scriptType: 'ps'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        az aks get-credentials -g $(resourcegroup) -n $(aksclustername) --overwrite-existing
+        kubelogin convert-kubeconfig -l azurecli --tenant-id $(tenantId)
+
+        $CLIENT_ID = az identity show -g $(resourcegroup) -n azure-alb-identity --query clientId -o tsv
+        
+        helm upgrade --install alb-controller oci://mcr.microsoft.com/application-lb/charts/alb-controller `
+          --namespace $(HELM_NAMESPACE) `
+          --version 1.7.9 `
+          --set albController.namespace=$(HELM_NAMESPACE) `
+          --set albController.podIdentity.clientID=$CLIENT_ID
+
+# ----------------------------
+# Apply Gateway manifest
+# ----------------------------
+  - task: AzureCLI@2
+    displayName: 'Apply Gateway manifest'
+    inputs:
+      azureSubscription: '$(armserviceconnection)'
+      scriptType: 'ps'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        az aks get-credentials -g $(resourcegroup) -n $(aksclustername) --overwrite-existing
+        kubelogin convert-kubeconfig -l azurecli --tenant-id $(tenantId)
+
+        @"
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $(gatewayname)
+          namespace: $(k8sNamespace)
+          annotations:
+            alb.networking.azure.io/alb-id: '/subscriptions/$(subscription_id)/resourceGroups/$(resourcegroup)/providers/Microsoft.ServiceNetworking/trafficControllers/$(agfc_name)'
+        spec:
+          gatewayClassName: azure-alb-external
+          listeners:
+          - name: https-listener
+            port: 443
+            protocol: HTTPS
+            allowedRoutes:
+              namespaces:
+                from: Same
+            tls:
+              mode: Terminate
+              certificateRefs:
+              - kind: Secret
+                group: ""
+                name: $(tls_secret_name)
+          addresses:
+          - type: alb.networking.azure.io/alb-frontend
+            value: frontend-${{ parameters.domain }}-${{ parameters.environment }}
+        "@ | kubectl apply -f -
+
+# ----------------------------
+# Apply WAF Policy manifest
+# ----------------------------
+  - task: AzureCLI@2
+    displayName: 'Apply WAF Policy manifest'
+    inputs:
+      azureSubscription: '$(armserviceconnection)'
+      scriptType: 'ps'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        az aks get-credentials -g $(resourcegroup) -n $(aksclustername) --overwrite-existing
+        kubelogin convert-kubeconfig -l azurecli --tenant-id $(tenantId)
+
+        @"
+        apiVersion: alb.networking.azure.io/v1
+        kind: WebApplicationFirewallPolicy
+        metadata:
+          name: waf-policy
+          namespace: $(k8sNamespace)
+        spec:
+          targetRef:
+            group: gateway.networking.k8s.io
+            kind: Gateway
+            name: $(gatewayname)
+            namespace: $(k8sNamespace)
+          webApplicationFirewall:
+            id: /subscriptions/$(subscription_id)/resourceGroups/$(resourcegroup)/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/$(agfc_waf_policy)
+        "@ | kubectl apply -f -

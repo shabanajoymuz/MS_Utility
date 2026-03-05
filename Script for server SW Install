@@ -1,0 +1,197 @@
+# Run PowerShell as Administrator
+
+# ----------------------------------
+# 1. Install Chocolatey (if not installed)
+# ----------------------------------
+if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
+    Set-ExecutionPolicy Bypass -Scope Process -Force
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
+    iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
+}
+
+# ----------------------------------
+# 2. Install core software (server-friendly versions)
+# ----------------------------------
+# Docker Engine (service-based, not Desktop)
+Install-Module -Name DockerMsftProvider -Repository PSGallery -Force -ErrorAction SilentlyContinue
+Install-Package -Name docker -ProviderName DockerMsftProvider -Force
+
+# Ensure Docker service is enabled & started
+Set-Service -Name docker -StartupType Automatic
+Start-Service docker
+
+# Other Dev Tools
+choco install nodejs --version=22.18.0 -y
+choco install git --version=2.51.0 -y
+choco install python --version=3.13.7 -y
+choco install maven -y
+choco install yarn --version=1.22.22 -y
+choco install azure-cli --version=2.76.0 -y
+
+# Optional tools
+choco install curl -y
+choco install git.install -y   # Git Bash
+
+# ----------------------------------
+# 2a. Install OpenJDK 24.0.2 if missing
+# ----------------------------------
+$javaBasePath = "C:\Program Files\Eclipse Adoptium\jdk-24.0.2"
+if (-not (Test-Path $javaBasePath)) {
+    Write-Host "Downloading and installing OpenJDK 24.0.2..."
+    $zipFile = "$env:TEMP\OpenJDK24.zip"
+    $downloadUrl = "https://github.com/adoptium/temurin24-binaries/releases/download/jdk-24.0.2+12/OpenJDK24U-jdk_x64_windows_hotspot_24.0.2_12.zip"
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -Uri $downloadUrl -OutFile $zipFile
+
+    New-Item -Path $javaBasePath -ItemType Directory -Force | Out-Null
+    Expand-Archive -Path $zipFile -DestinationPath $javaBasePath -Force
+    Remove-Item $zipFile
+}
+
+# Detect actual JDK folder
+$jdkRoot = Get-ChildItem -Path $javaBasePath -Directory | Select-Object -First 1
+$javaPath = $jdkRoot.FullName
+$javaBin = "$javaPath\bin"
+Write-Host "Detected JAVA_HOME at $javaPath"
+
+# ----------------------------------
+# 2b. Install PostgreSQL 17.6 (Server + Client)
+# ----------------------------------
+$pgsqlPath = "C:\Program Files\PostgreSQL\17"
+$pgsqlData = "$pgsqlPath\data"
+$pgsqlPassword = "P@ssw0rd@4644"
+$pgsqlPort = 5432
+
+if (-not (Test-Path $pgsqlPath)) {
+    Write-Host "Downloading and installing PostgreSQL 17.6..."
+    $pgsqlInstaller = "$env:TEMP\PostgreSQL17.exe"
+    Invoke-WebRequest -Uri "https://get.enterprisedb.com/postgresql/postgresql-17.6-1-windows-x64.exe" -OutFile $pgsqlInstaller
+
+    Start-Process -FilePath $pgsqlInstaller -ArgumentList `
+        "--mode unattended", `
+        "--unattendedmodeui none", `
+        "--superpassword $pgsqlPassword", `
+        "--servicename postgresql-17", `
+        "--serviceaccount postgres", `
+        "--servicepassword $pgsqlPassword", `
+        "--serverport $pgsqlPort", `
+        "--prefix `"$pgsqlPath`"", `
+        "--datadir `"$pgsqlData`"" `
+        -Wait
+}
+
+$pgsqlBin = "$pgsqlPath\bin"
+
+# Create default database "postgres"
+Write-Host "Creating default database 'postgres' if missing..."
+$env:PGPASSWORD = $pgsqlPassword
+& "$pgsqlBin\createdb.exe" -h localhost -p $pgsqlPort -U postgres postgres 2>$null
+
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "Default database 'postgres' created successfully."
+} else {
+    Write-Host "Database 'postgres' already exists or creation failed."
+}
+
+# ----------------------------------
+# 2c. Install pnpm if missing
+# ----------------------------------
+if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing pnpm..."
+    npm install -g pnpm
+}
+
+# ----------------------------------
+# 2d. Install kubelogin
+# ----------------------------------
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$installDir = "C:\tools\kubelogin"
+$zipPath = "$env:TEMP\kubelogin_windows_amd64.zip"
+$downloadUrl = "https://github.com/int128/kubelogin/releases/latest/download/kubelogin_windows_amd64.zip"
+
+if (!(Test-Path $installDir)) { New-Item -ItemType Directory -Path $installDir -Force | Out-Null }
+
+Write-Host "Downloading kubelogin..."
+Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath
+Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+Remove-Item $zipPath -Force
+
+# Move binary to root of installDir
+$exePath = Get-ChildItem -Recurse $installDir -Filter "kubelogin.exe" | Select-Object -First 1
+if ($exePath -and $exePath.FullName -ne (Join-Path $installDir "kubelogin.exe")) {
+    Move-Item -Path $exePath.FullName -Destination (Join-Path $installDir "kubelogin.exe") -Force
+}
+
+# Add to PATH
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+if ($machinePath -notlike "*$installDir*") {
+    [System.Environment]::SetEnvironmentVariable("Path", "$machinePath;$installDir", "Machine")
+}
+Write-Host "kubelogin installed. Version:"
+& "$installDir\kubelogin.exe" --version
+
+# ----------------------------------
+# 2e. Install kubectl
+# ----------------------------------
+if (-not (Get-Command kubectl -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing kubectl..."
+    choco install kubernetes-cli -y
+}
+
+# ----------------------------------
+# 2f. Setup kubeconfig
+# ----------------------------------
+$kubeConfigPath = "$env:USERPROFILE\.kube\config"
+if (-not (Test-Path $kubeConfigPath)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $kubeConfigPath) | Out-Null
+    @"
+apiVersion: v1
+kind: Config
+clusters: []
+contexts: []
+current-context: ""
+users: []
+"@ | Out-File -FilePath $kubeConfigPath -Encoding utf8
+    Write-Host "kubeconfig initialized at $kubeConfigPath"
+}
+
+# ----------------------------------
+# 3. Set Environment Variables (Machine + User) and refresh session
+# ----------------------------------
+# Java
+setx JAVA_HOME "$javaPath" /M
+setx JAVA_HOME "$javaPath"
+$env:JAVA_HOME = $javaPath
+
+# Maven
+$mavenPath = "C:\ProgramData\chocolatey\lib\maven\apache-maven-3.9.11"
+setx MAVEN_HOME "$mavenPath" /M
+setx MAVEN_HOME "$mavenPath"
+$env:MAVEN_HOME = $mavenPath
+$mavenBin = "$mavenPath\bin"
+
+# PostgreSQL
+setx PG_HOME "$pgsqlPath" /M
+setx PG_HOME "$pgsqlPath"
+$env:PG_HOME = $pgsqlPath
+
+# Update PATH safely
+$additionalPaths = "$javaBin;$mavenBin;$pgsqlBin"
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+foreach ($p in $additionalPaths -split ";") {
+    if ($machinePath -notlike "*$p*") { $machinePath += ";$p" }
+}
+setx PATH "$machinePath" /M
+
+# Refresh current session PATH
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+
+# ----------------------------------
+# 4. Final messages
+# ----------------------------------
+Write-Host "`n✅ All installations completed."
+Write-Host "✅ Docker Engine service is enabled and will auto-start."
+Write-Host "✅ PostgreSQL server is installed and running."
+Write-Host "✅ kubectl + kubelogin are installed."
+Write-Host "👉 Please reboot the server once to finalize installation."

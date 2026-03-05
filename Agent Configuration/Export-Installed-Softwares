@@ -1,0 +1,155 @@
+# ----------------------------------
+# Export Installed Software Versions into "Installation Status" folder
+# ----------------------------------
+
+$report = @()
+
+function Add-Report($name, $version, $notes="") {
+    $script:report += [PSCustomObject]@{
+        Name    = $name
+        Version = if ($version) { $version } else { "Not Found" }
+        Notes   = if ($notes) { $notes } else { "" }
+    }
+}
+
+# 1. Docker
+try {
+    $dockerVersion = (docker --version 2>$null) -replace "Docker version ", "" -replace ", build.*", ""
+    Add-Report "Docker" $dockerVersion "Working fine"
+} catch { Add-Report "Docker" "Not Found" }
+
+# 2. Node.js
+try {
+    $nodeVersion = (node --version 2>$null) -replace "^v", ""
+    Add-Report "Node.js" $nodeVersion "Working fine"
+} catch { Add-Report "Node.js" "Not Found" }
+
+# 3. pnpm
+try {
+    $pnpmVersion = (pnpm --version 2>$null)
+    Add-Report "pnpm" $pnpmVersion "Working fine"
+} catch { Add-Report "pnpm" "Not Found" }
+
+# 4. Git
+try {
+    $gitVersion = (git --version 2>$null) -replace "git version ", ""
+    Add-Report "Git" $gitVersion "Working fine"
+} catch { Add-Report "Git" "Not Found" }
+
+# 5. Python3
+try {
+    $pythonVersion = (python --version 2>&1) -replace "Python ", ""
+    Add-Report "Python3" $pythonVersion "Working fine"
+} catch { Add-Report "Python3" "Not Found" }
+
+# 6. Java
+try {
+    $javaVersion = (& java -version 2>&1 | Select-String "version").ToString().Split('"')[1]
+    Add-Report "Java" $javaVersion "Working fine"
+} catch { Add-Report "Java" "Not Found" }
+
+# 7. Maven
+try {
+    $mavenVersion = (& mvn -version 2>&1 | Select-String "Apache Maven").ToString() -replace "Apache Maven ", ""
+    Add-Report "Maven" $mavenVersion "Working fine"
+} catch { Add-Report "Maven" "Not Found" }
+
+# 8. Yarn
+try {
+    $yarnVersion = (yarn --version 2>$null)
+    Add-Report "Yarn" $yarnVersion "Working fine"
+} catch { Add-Report "Yarn" "Not Found" }
+
+# 9. Azure CLI
+try {
+    $azVersion = (az version 2>$null | ConvertFrom-Json)."azure-cli"
+    Add-Report "Azure CLI" $azVersion "Working fine"
+} catch { Add-Report "Azure CLI" "Not Found" }
+
+# 10. Kubelogin
+try {
+    $kubeloginVersion = (kubelogin --version 2>&1) -replace "kubelogin ", ""
+    Add-Report "Kubelogin" $kubeloginVersion "Working fine"
+} catch { Add-Report "Kubelogin" "Not Found" }
+
+# 11. Kubectl (Kubeconfig)
+try {
+    $kubectlVersion = (kubectl version --client --short 2>$null) -replace "Client Version: ", ""
+    Add-Report "Kubectl (Kubeconfig)" $kubectlVersion "Working fine"
+} catch { Add-Report "Kubectl (Kubeconfig)" "Not Found" }
+
+# 12. PostgreSQL Client
+try {
+    $psqlVersion = (psql --version 2>$null) -replace "psql \(PostgreSQL\) ", ""
+    Add-Report "PostgreSQL (psql)" $psqlVersion "Working fine"
+} catch { Add-Report "PostgreSQL (psql)" "Not Found" }
+
+# 13. CreateDB
+try {
+    $createdbVersion = (createdb --version 2>$null) -replace "createdb \(PostgreSQL\) ", ""
+    Add-Report "CreateDB (PostgreSQL)" $createdbVersion "Working fine"
+} catch { Add-Report "CreateDB (PostgreSQL)" "Not Found" }
+
+# 14. Hyper-V
+try {
+    $hyperv = (Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State
+    if ($hyperv -eq "Enabled") { Add-Report "Hyper-V" "Enabled" "Working fine" }
+    else { Add-Report "Hyper-V" "Disabled" }
+} catch { Add-Report "Hyper-V" "Not Found" }
+
+# 15. WSL
+try {
+    $wslVersionOutput = wsl --version 2>$null
+    if ($wslVersionOutput) {
+        $wslVersion = ($wslVersionOutput -split "`n")[0] -replace "Windows Subsystem for Linux version ", ""
+        Add-Report "WSL" $wslVersion "Working fine"
+    } else {
+        Add-Report "WSL" "Not Found"
+    }
+} catch { Add-Report "WSL" "Not Found" }
+
+# ---------------------------
+# Add Sr.No and export results
+# ---------------------------
+
+$reportWithIndex = $report | ForEach-Object -Begin { $i=1 } -Process {
+    [PSCustomObject]@{
+        "Sr.No"  = $i
+        Name     = $_.Name
+        Version  = $_.Version
+        Notes    = $_.Notes
+    }
+    $i++
+}
+
+$desktopPath = "$env:USERPROFILE\Desktop"
+$folderPath  = Join-Path $desktopPath "Installation Status"
+
+# Create folder if not exists
+if (-not (Test-Path $folderPath)) {
+    New-Item -ItemType Directory -Path $folderPath | Out-Null
+}
+
+$timestamp   = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
+
+# 1. Console output
+Write-Host "`nCollected Software Report:`n"
+$reportWithIndex | Format-Table -AutoSize
+
+# 2. CSV
+$csvPath = Join-Path $folderPath "InstalledSoftwareReport_$timestamp.csv"
+$reportWithIndex | Export-Csv $csvPath -NoTypeInformation -Encoding UTF8
+
+# 3. Markdown
+$mdPath = Join-Path $folderPath "InstalledSoftwareReport_$timestamp.md"
+$markdown = @()
+$markdown += "| Sr.No | Software | Version | Notes |"
+$markdown += "|-------|----------|---------|-------|"
+foreach ($item in $reportWithIndex) {
+    $markdown += "| $($item.'Sr.No') | **$($item.Name)** | $($item.Version) | $($item.Notes) |"
+}
+$markdown -join "`n" | Out-File $mdPath -Encoding UTF8
+
+Write-Host "`n✅ Reports saved to:"
+Write-Host " - $csvPath"
+Write-Host " - $mdPath"

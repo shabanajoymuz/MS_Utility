@@ -1,0 +1,21 @@
+installCRDs: true
+providers:
+  kubernetesGateway:
+    enabled: true
+  kubernetesIngress:
+    enabled: false
+service:
+  type: LoadBalancer
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+ports:
+  websecure:
+    port: 443
+    exposedPort: 443
+    protocol: TCP
+    expose:
+      default: true
+gateway:
+  enabled: false   # we will create Gateway manually
+additionalArguments:
+  - "--log.level=INFO"

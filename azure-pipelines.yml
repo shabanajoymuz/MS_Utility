@@ -1,0 +1,71 @@
+﻿trigger:
+  branches:
+    include:
+      - develop
+      - release/*
+  paths:
+    exclude:
+      - DevOps/*
+ 
+parameters:
+- name: environment
+  displayName: 'Select Environment'
+  type: string
+  default: 'DEV'
+  values:
+    - DEV
+    - SIT
+    - UAT
+    - PROD
+ 
+variables:
+- name: branchName
+  value: $(Build.SourceBranch)
+ 
+- name: selectedEnv
+  value: ${{ parameters.environment }}
+ 
+- name: variableGroup
+  value: 'cms-${{ lower(parameters.environment) }}'
+ 
+- group: cms-${{ lower(parameters.environment) }}
+- group: global-secrets-from-kv-mgmt
+- group: EmailConfiguration
+ 
+stages:
+- stage: ValidateAndRun
+  displayName: 'Validate Branch vs Environment'
+  condition: |
+    and(
+      succeeded(),
+      or(
+        and(
+          eq(variables['Build.SourceBranch'], 'refs/heads/develop'),
+          eq('${{ parameters.environment }}', 'DEV')
+        ),
+        and(
+          startsWith(variables['Build.SourceBranch'], 'refs/heads/release/'),
+          eq('${{ parameters.environment }}', 'SIT')
+        ),
+        and(
+          eq(variables['Build.Reason'], 'Manual'),
+          startsWith(variables['Build.SourceBranch'], 'refs/heads/release/'),
+          or(
+            eq('${{ parameters.environment }}', 'UAT'),
+            eq('${{ parameters.environment }}', 'PROD')
+          )
+        )
+      )
+    )
+ 
+  jobs:
+  - job: PrintContext
+    displayName: 'Print Pipeline Context Test'
+    pool:
+      name: $(selfhostedagent)
+    steps:
+    - pwsh: |
+        Write-Host "Branch Name    : $(branchName)"
+        Write-Host "Build Reason   : $(Build.Reason)"
+        Write-Host "Selected Env   : $(selectedEnv)"
+        Write-Host "Variable Group : $(variableGroup)"

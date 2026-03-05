@@ -1,0 +1,38 @@
+Creating a Pre-Configured VMSS with ADO Agent and Required Software
+
+This approach allows us to create a fully pre-configured VM that can scale automatically in Azure while saving significant setup time.
+Step 1: Create a Base VM
+	1. You can create the VM manually via the Azure Portal or using a script (Azure CLI/PowerShell).
+	2. Install all required software on this VM. This includes any applications or tools needed for your workloads.
+	3. Download the Azure DevOps (ADO) agent and extract it to the C: drive.
+		○ Important: Do not run .\\config.cmd at this stage. We just need the agent files present.
+Step 2: Prepare and Capture the VM Image
+	1. Shut down the VM once all installations and configurations are complete.
+	2. Capture the VM image:
+		○ Save it into the Azure Compute Gallery (Shared Image Gallery) to ensure it can be used repeatedly for scaling.
+Step 3: Create a VM Scale Set (VMSS)
+	1. Using the captured image, create a new VM Scale Set (VMSS).
+	2. This ensures that all new instances created in the scale set will start from the pre-configured image.
+Step 4: Prepare the Agent Installation Script
+	1. Create a PowerShell script that will install and configure the ADO agent on the VM.
+	2. Include all required credentials and parameters in this script.
+	3. Save the script in Azure Blob Storage, preferably in a dedicated container for VMSS scripts.
+Step 5: Configure Custom Script Extension
+	1. Navigate to VMSS → Extensions + Applications → Add → Custom Script Extension.
+	2. Select the PowerShell script from your Blob Storage.
+	3. This extension will run automatically on each new VM instance created in the VMSS, installing and configuring the ADO agent.
+	4. If not working with GUI use azure CLI  for install extension and then  vmss update-instances.
+Step 6: Scale Up VMSS
+	1. When the VMSS scales up (adds new instances), each new VM will:
+		○ Start from the pre-configured image with all required software.
+		○ Run the Custom Script Extension to install and configure the ADO agent.
+	2. Result: Fully configured VMs ready to use, saving setup time for every new instance.
+
+✅ Benefits:
+	• Eliminates repetitive installation steps for new VMs.
+	• Ensures consistency across all VMSS instances.
+	• Significantly reduces manual intervention and deployment time.
+
+
+
+Note- Track expiry date of PAT and SAS

@@ -1,0 +1,20 @@
+
+Step-1 Azure cli script for install extension
+
+az vmss extension set \
+  --resource-group RG-SBX-ADO-VMS \
+  --vmss-name sbx-vmss-ado-agents \
+  --name CustomScriptExtension \
+  --publisher Microsoft.Compute \
+  --version 1.10 \
+  --force-update \
+  --protected-settings '{"commandToExecute":"powershell -ExecutionPolicy Unrestricted -File vmss-final.ps1"}' \
+  --settings '{"fileUris":["https://sbxadoagent.blob.core.windows.net/agent-install-auto/vmss-final.ps1?sp=r&st=2025-09-03T15:17:37Z&se=2025-09-23T23:32:37Z&spr=https&sv=2024-11-04&sr=b&sig=tZEC9eyG7yPCsHnKoaYmNKgWe%2FHakoNS3dZIt2OXVsw%3D"]}'
+
+Step-2 update vmss
+
+
+az vmss update-instances \
+  --resource-group RG-SBX-ADO-VMS \
+  --name sbx-vmss-ado-agents \
+  --instance-ids '*'

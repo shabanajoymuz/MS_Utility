@@ -1,0 +1,118 @@
+trigger: none
+pr: none
+
+pool:
+  name: 'agentpool-linux-nonprod'
+
+parameters:
+  - name: domain
+    displayName: "Target Domain"
+    type: string
+    values:
+      - cms
+      - fed
+      - exp
+  - name: environment
+    displayName: "Target Environment"
+    type: string
+    values:
+      - dev
+      - sit
+      - uat
+      - prod
+
+# Dynamically select variable group based on domain and environment
+# For cms → cms-dev, cms-sit, etc.
+# For fed → fed-web-app-library-dev, fed-web-app-library-sit, etc.
+
+variables:
+  - ${{ if eq(parameters.domain, 'fed') }}:
+      - group: fed-web-app-library-${{ parameters.environment }}
+  - ${{ if eq(parameters.domain, 'cms') }}:
+      - group: cms-${{ parameters.environment }}
+  - ${{ if eq(parameters.domain, 'exp') }}:
+      - group: expert-onboarding-${{ parameters.environment }}
+
+steps:
+- script: |
+    echo "Selected environment: ${{ parameters.environment }}"
+  displayName: 'Print Selected Environment'
+
+- checkout: self
+  fetchDepth: 0
+  persistCredentials: true
+ 
+- task: Kubernetes@1
+  displayName: Set kubectl context
+  inputs:
+    connectionType: 'Azure Resource Manager'
+    azureSubscriptionEndpoint: $(armserviceconnection)
+    azureResourceGroup: $(resourcegroup)
+    kubernetesCluster: $(aksclustername)
+    command: 'login'
+
+- script: |
+    kubectl get namespace $(k8sNamespace)  || kubectl create namespace $(k8sNamespace)
+  displayName: 'Ensure $(k8sNamespace) namespace exists'
+
+- script: |
+    curl https://get.helm.sh/helm-v3.12.0-linux-amd64.tar.gz -o helm.tar.gz
+    tar -zxvf helm.tar.gz
+    sudo mv linux-amd64/helm /usr/local/bin/helm
+    helm repo add traefik https://helm.traefik.io/traefik || true
+    helm repo update
+    echo "Uninstalling Traefik release if it exists..."
+    echo "Installing fresh Traefik..."
+    helm install traefik traefik/traefik --namespace traefik-system --create-namespace -f container_appgateway_deployments/traefik-values.yaml
+  displayName: 'Uninstall and Reinstall Traefik via Helm'
+
+- task: replacetokens@6
+  displayName: "Replace tokens"
+  inputs:
+    rootDirectory: 'container_appgateway_deployments'
+    targetFiles: |
+      **/*.yaml
+    encoding: 'auto'
+    tokenPattern: 'custom'
+    tokenPrefix: '$__('
+    tokenSuffix: ')__$'
+    addBOM: true
+    missingVarAction: 'keep'
+    missingVarLog: 'error'
+    ifNoFilesFound: 'error'
+
+- task: Kubernetes@1
+  displayName: 'Apply secrete for keyvault'
+  inputs:
+    connectionType: 'Azure Resource Manager'
+    azureSubscriptionEndpoint: $(armserviceconnection)
+    azureResourceGroup: $(resourcegroup)
+    kubernetesCluster: $(aksclustername)
+    command: 'apply'
+    useConfigurationFile: true
+    useClusterAdmin: false
+    configuration: container_appgateway_deployments/keyvault-certs.yaml 
+
+- task: Kubernetes@1
+  displayName: Apply Gateway Class
+  inputs:
+    connectionType: 'Azure Resource Manager'
+    azureSubscriptionEndpoint: $(armserviceconnection)
+    azureResourceGroup: $(resourcegroup)
+    kubernetesCluster: $(aksclustername)
+    command: apply
+    useConfigurationFile: true
+    useClusterAdmin: false
+    configuration: container_appgateway_deployments/gatewayclass.yaml
+
+- task: Kubernetes@1
+  displayName: Apply Gateway
+  inputs:
+    connectionType: 'Azure Resource Manager'
+    azureSubscriptionEndpoint: $(armserviceconnection)
+    azureResourceGroup: $(resourcegroup)
+    kubernetesCluster: $(aksclustername)
+    command: apply
+    useConfigurationFile: true
+    useClusterAdmin: false
+    configuration: container_appgateway_deployments/gateway.yaml

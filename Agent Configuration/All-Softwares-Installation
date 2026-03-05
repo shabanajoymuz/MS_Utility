@@ -1,0 +1,238 @@
+# Run PowerShell as Administrator 
+
+# ----------------------------------
+# 1. Install Chocolatey (if not installed)
+# ----------------------------------
+if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
+    Set-ExecutionPolicy Bypass -Scope Process -Force
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
+    iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
+}
+
+# ----------------------------------
+# 2. Install software via Chocolatey (except Java & PostgreSQL)
+# ----------------------------------
+choco install docker-desktop --version=4.44.3 -y
+choco install nodejs --version=22.18.0 -y
+choco install git --version=2.51.0 -y
+choco install python --version=3.13.7 -y
+choco install maven -y
+choco install yarn --version=1.22.22 -y
+choco install azure-cli --version=2.76.0 -y
+
+# Optional: Install curl (if not available)
+choco install curl -y
+
+# Optional: Git Bash (bash/sh)
+choco install git.install -y
+
+# ----------------------------------
+# 2a. Install OpenJDK 24.0.2 if missing
+# ----------------------------------
+$javaBasePath = "C:\Program Files\Eclipse Adoptium\jdk-24.0.2"
+if (-not (Test-Path $javaBasePath)) {
+    Write-Host "Downloading and installing OpenJDK 24.0.2..."
+    $zipFile = "$env:TEMP\OpenJDK24.zip"
+    $downloadUrl = "https://github.com/adoptium/temurin24-binaries/releases/download/jdk-24.0.2+12/OpenJDK24U-jdk_x64_windows_hotspot_24.0.2_12.zip"
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -Uri $downloadUrl -OutFile $zipFile
+
+    New-Item -Path $javaBasePath -ItemType Directory -Force | Out-Null
+    Expand-Archive -Path $zipFile -DestinationPath $javaBasePath -Force
+    Remove-Item $zipFile
+}
+
+# Detect actual JDK folder
+$jdkRoot = Get-ChildItem -Path $javaBasePath -Directory | Select-Object -First 1
+$javaPath = $jdkRoot.FullName
+$javaBin = "$javaPath\bin"
+Write-Host "Detected JAVA_HOME at $javaPath"
+
+# ----------------------------------
+# 2b. Install PostgreSQL 17.6 (Server + Client + CreateDB) if missing
+# ----------------------------------
+$pgsqlPath = "C:\Program Files\PostgreSQL\17"
+$pgsqlData = "$pgsqlPath\data"
+$pgsqlPassword = "P@ssw0rd@4644"
+$pgsqlPort = 5432
+
+if (-not (Test-Path $pgsqlPath)) {
+    Write-Host "Downloading and installing PostgreSQL 17.6..."
+    $pgsqlInstaller = "$env:TEMP\PostgreSQL17.exe"
+    Invoke-WebRequest -Uri "https://get.enterprisedb.com/postgresql/postgresql-17.6-1-windows-x64.exe" -OutFile $pgsqlInstaller
+
+    Start-Process -FilePath $pgsqlInstaller -ArgumentList `
+        "--mode unattended", `
+        "--unattendedmodeui none", `
+        "--superpassword $pgsqlPassword", `
+        "--servicename postgresql-17", `
+        "--serviceaccount postgres", `
+        "--servicepassword $pgsqlPassword", `
+        "--serverport $pgsqlPort", `
+        "--prefix `"$pgsqlPath`"", `
+        "--datadir `"$pgsqlData`"" `
+        -Wait
+}
+
+$pgsqlBin = "$pgsqlPath\bin"
+
+# Add PostgreSQL bin to PATH (session + system)
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+if ($machinePath -notlike "*$pgsqlBin*") {
+    setx PATH "$machinePath;$pgsqlBin" /M
+}
+$env:Path += ";$pgsqlBin"
+
+# Create default database "postgres" if not exists
+Write-Host "Creating default database 'postgres' if missing..."
+$env:PGPASSWORD = $pgsqlPassword
+& "$pgsqlBin\createdb.exe" -h localhost -p $pgsqlPort -U postgres postgres 2>$null
+
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "Default database 'postgres' created successfully."
+} else {
+    Write-Host "Database 'postgres' already exists or creation failed."
+}
+
+# ----------------------------------
+# 2c. Install pnpm if missing
+# ----------------------------------
+if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing pnpm..."
+    npm install -g pnpm
+}
+
+# ------------------------------------------
+# Download and Install kubelogin (Windows)
+# ------------------------------------------
+
+# Force TLS 1.2 (for GitHub HTTPS)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Define paths
+$installDir = "C:\tools\kubelogin"
+$zipPath = "$env:TEMP\kubelogin_windows_amd64.zip"
+$downloadUrl = "https://github.com/int128/kubelogin/releases/latest/download/kubelogin_windows_amd64.zip"
+
+# Create install folder if missing
+if (!(Test-Path $installDir)) {
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+}
+
+Write-Host "Downloading kubelogin from $downloadUrl ..."
+Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing
+
+Write-Host "Extracting kubelogin..."
+Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+
+# Move kubelogin.exe up if inside a subfolder
+$exePath = Get-ChildItem -Recurse $installDir -Filter "kubelogin.exe" | Select-Object -First 1
+if ($exePath -and $exePath.FullName -ne (Join-Path $installDir "kubelogin.exe")) {
+    Move-Item -Path $exePath.FullName -Destination (Join-Path $installDir "kubelogin.exe") -Force
+}
+
+# Clean up
+Remove-Item $zipPath -Force
+
+# Add to PATH (Machine-wide)
+$oldPath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+if ($oldPath -notlike "*$installDir*") {
+    [System.Environment]::SetEnvironmentVariable("Path", "$oldPath;$installDir", "Machine")
+    Write-Host "Added $installDir to PATH (system-wide). Please open a new terminal."
+} else {
+    Write-Host "PATH already contains $installDir"
+}
+
+# Test install directly
+Write-Host "Testing kubelogin..."
+& "$installDir\kubelogin.exe" --version
+
+# ----------------------------------
+# 2e. Install kubectl (latest) if missing
+# ----------------------------------
+if (-not (Get-Command kubectl -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing kubectl..."
+    choco install kubernetes-cli -y
+} else {
+    Write-Host "kubectl already installed."
+}
+
+# ----------------------------------
+# 2f. Setup kubeconfig
+# ----------------------------------
+$kubeConfigPath = "$env:USERPROFILE\.kube\config"
+
+if (-not (Test-Path $kubeConfigPath)) {
+    Write-Host "Setting up kubeconfig directory..."
+    New-Item -ItemType Directory -Force -Path (Split-Path $kubeConfigPath) | Out-Null
+
+    # Create an empty kubeconfig (user can later merge their cluster config)
+    @"
+apiVersion: v1
+kind: Config
+clusters: []
+contexts: []
+current-context: ""
+users: []
+"@ | Out-File -FilePath $kubeConfigPath -Encoding utf8
+
+    Write-Host "kubeconfig initialized at $kubeConfigPath"
+} else {
+    Write-Host "kubeconfig already exists at $kubeConfigPath"
+}
+
+# ----------------------------------
+# 3. Set Environment Variables (Machine + User) and refresh session
+# ----------------------------------
+# Java
+setx JAVA_HOME "$javaPath" /M
+setx JAVA_HOME "$javaPath"
+$env:JAVA_HOME = $javaPath
+
+# Maven
+$mavenPath = "C:\ProgramData\chocolatey\lib\maven\apache-maven-3.9.11"
+setx MAVEN_HOME "$mavenPath" /M
+setx MAVEN_HOME "$mavenPath"
+$env:MAVEN_HOME = $mavenPath
+$mavenBin = "$mavenPath\bin"
+
+# PostgreSQL
+setx PG_HOME "$pgsqlPath" /M
+setx PG_HOME "$pgsqlPath"
+$env:PG_HOME = $pgsqlPath
+
+# Update PATH
+$additionalPaths = "$javaBin;$mavenBin;$pgsqlBin"
+
+# Machine PATH
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+if ($machinePath -notlike "*$javaBin*") { $machinePath += ";$additionalPaths" }
+setx PATH "$machinePath" /M
+
+# User PATH
+$userPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
+if ($userPath -notlike "*$javaBin*") { $userPath += ";$additionalPaths" }
+setx PATH "$userPath"
+
+# Refresh current session PATH
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+
+# ----------------------------------
+# 4. Enable Hyper-V Feature (required for Docker Desktop)
+# ----------------------------------
+Write-Host "`nEnabling Hyper-V feature..."
+dism.exe /online /enable-feature /featurename:Microsoft-Hyper-V-All /all /norestart
+Write-Host "Hyper-V feature has been enabled (restart required to take effect)."
+
+# ----------------------------------
+# 5. Install Latest WSL
+# ----------------------------------
+
+dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart; dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart; dism.exe /online /enable-feature /featurename:Microsoft-Hyper-V-All /all /norestart; wsl.exe --install -y; wsl.exe --set-default-version 2; wsl.exe --install -d Ubuntu -y; wsl.exe --shutdown; wsl.exe --version
+
+Write-Host "All installations, environment variables, and features are set."
+# ----------------------------------
+# 5. Restart VM
+# ----------------------------------
+shutdown /r /f /t 0

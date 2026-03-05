@@ -1,0 +1,32 @@
+param (
+    [string]$PAT = "PAT-Tokan",
+    [string]$Org = "2GTHR",
+    [string]$Pool = "vmss-sbx-scalset-agents", 
+    [string]$UserName = "winadoagent",
+    [string]$Password = "P@ssw0rd@123Om"
+)
+
+# Change to agent directory
+Set-Location "C:\ado-agent"
+
+# Generate unique agent name: COMPUTERNAME + timestamp (yyyyMMdd-HHmmss)
+$Timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$AgentName = "$($env:COMPUTERNAME)-$Timestamp"
+
+Write-Host "Registering agent with name: $AgentName"
+
+# Configure the agent
+.\config.cmd --unattended `
+    --url "https://dev.azure.com/$Org" `
+    --auth pat `
+    --token $PAT `
+    --pool $Pool `
+    --agent $AgentName `
+    --runAsService `
+    --windowsLogonAccount $UserName `
+    --windowsLogonPassword $Password `
+    --acceptTeeEula `
+    --replace
+
+# Start the agent service
+Start-Service "vstsagent*"
